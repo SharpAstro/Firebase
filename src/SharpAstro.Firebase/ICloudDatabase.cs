@@ -30,8 +30,9 @@ public interface ICloudDatabase : IAsyncDisposable
 
     /// <summary>Take an identity. Anonymous by default (the chess project's
     /// docs/correspondence-play.md, identity section, says why that is the default and not a
-    /// limitation). Returns false when there is no cloud to sign in to, which is a normal state and
-    /// never an exception.</summary>
+    /// limitation); a <see cref="FirebaseDatabase"/> opened with a <see cref="FirebaseSession"/> has one
+    /// already. Returns false when there is no cloud to sign in to, which is a normal state and never an
+    /// exception.</summary>
     Task<bool> SignInAsync(CancellationToken ct = default);
 
     /// <summary>The JSON at <paramref name="path"/>, or null when it is absent or not ours to

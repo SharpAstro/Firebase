@@ -11,8 +11,8 @@
          place the number is written (VersionMajorMinor in the repo-root Directory.Build.props). The
          NuGet package version is composed in CI from that same property. Bump it THERE. -->
     <PackageId>SharpAstro.Firebase</PackageId>
-    <Description>Firebase Realtime Database client with no SDK and no package dependencies: REST reads and writes, a server-sent-event change stream folded into whole values, anonymous sign-in with token refresh, silent reconnect. AOT/trim clean. Plus an in-memory database that models RTDB's leaf-tree semantics, for testing an app's cloud logic with no cloud.</Description>
-    <PackageTags>Firebase;RealtimeDatabase;RTDB;SSE;ServerSentEvents;Relay;AOT</PackageTags>
+    <Description>Firebase Realtime Database client with no SDK and no package dependencies: REST reads and writes, a server-sent-event change stream folded into whole values, silent reconnect, and sign-in with a GitHub account (device flow) or anonymously, with token refresh. AOT/trim clean. Plus an in-memory database that models RTDB's leaf-tree semantics, for testing an app's cloud logic with no cloud.</Description>
+    <PackageTags>Firebase;RealtimeDatabase;RTDB;SSE;ServerSentEvents;Relay;GitHub;DeviceFlow;AOT</PackageTags>
     <Authors>Sebastian Godelet</Authors>
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <PackageReadmeFile>README.md</PackageReadmeFile>
