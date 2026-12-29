@@ -22,6 +22,7 @@ internal sealed class FakeHttp(Func<HttpRequestMessage, string?, HttpResponseMes
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested(); // as the real handler does
         var body = request.Content is null ? null : await request.Content.ReadAsStringAsync(ct);
         lock (_gate)
         {

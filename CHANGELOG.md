@@ -4,6 +4,24 @@ One entry per `VersionMajorMinor`, newest first. Write the entry in the SAME com
 publishes, so a consumer on a floating `X.Y.*` pin has no other warning. Say what changed, what is NOT included,
 and flag any behaviour change plainly.
 
+## 1.1
+
+Sign-in with a GitHub account, for apps whose users should be the same somebody on every device (pilot first,
+SharpAstro/.github#9). Additive: a `FirebaseDatabase` made from a `FirebaseConfig` signs in anonymously as before.
+
+- `FirebaseAuth`: `StartGitHubLoginAsync` (GitHub's device flow: a code the person enters at github.com, no secret in
+  the app), `SignInAnonymouslyAsync`, and `ResumeAsync` with the login kept from last time.
+- `FirebaseSession`: a signed-in account with its uid, its GitHub number (`GitHubId`), a token that is renewed on
+  demand, and the refresh token to keep. The renewal is the one `FirebaseDatabase` had, moved here.
+- `new FirebaseDatabase(session)` opens the database as that account, and never takes an anonymous one instead.
+- `SignInResult<T>` and `SignInProblem` say why a sign-in came to nothing. A login that is over (`Ended`) and a server
+  that cannot be reached (`Unreachable`) are two answers, because only the first is a reason to throw the login away.
+- A shared `HttpClient` that already sent a request can now be handed to a `FirebaseDatabase`, if its timeout is
+  infinite. It used to throw.
+
+NOT included: Google, Microsoft or Apple as providers, checking a token that somebody else shows (which a relay or a
+node has to do), and a place to keep the refresh token: that is the app's credential store.
+
 ## 1.0
 
 First release, lifted out of the chess project's `Chess.Net/Cloud` (sebgod/chess), where it has run since

@@ -17,10 +17,8 @@ namespace SharpAstro.Firebase;
 /// path reads or writes it, and the same GET with <c>Accept: text/event-stream</c> becomes a change
 /// stream. That is <c>HttpClient</c> and a line reader, which is the whole dependency.
 ///
-/// <para>Anonymous sign-in is likewise one HTTPS POST to Identity Toolkit. The token it returns lasts
-/// an hour and is refreshed here on demand, which is not optional: a client of a relay sits idle for
-/// hours by design (a chess correspondence game, a rig waiting for dark), so the interesting case is
-/// always the one where the token expired long before anyone next touched it.</para>
+/// <para>Who it speaks for is a <see cref="FirebaseSession"/>: the one it is opened with, or an
+/// anonymous one that <see cref="SignInAsync"/> takes.</para>
 ///
 /// <para><b>Reconnects are silent.</b> A dropped stream, a DNS failure, a phone that changed networks:
 /// none of those mean the row is gone, and reporting them as absence would unwind a host to its menu
@@ -30,10 +28,6 @@ namespace SharpAstro.Firebase;
 /// </summary>
 public sealed class FirebaseDatabase : ICloudDatabase
 {
-    // Refresh this far ahead of expiry: far enough that a request in flight is never the one to
-    // discover the token died, near enough not to churn tokens on an idle app.
-    private static readonly TimeSpan RefreshMargin = TimeSpan.FromMinutes(5);
-
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan MinBackoff = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(30);
@@ -42,129 +36,64 @@ public sealed class FirebaseDatabase : ICloudDatabase
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
     private readonly TimeProvider _time;
-    private readonly SemaphoreSlim _tokenGate = new(1, 1);
     private readonly CancellationTokenSource _shutdown = new();
 
-    private string _idToken = "";
-    private string _refreshToken = "";
-    private DateTimeOffset _expiresAt;
+    private volatile FirebaseSession? _session;
 
-    public string Uid { get; private set; } = "";
+    public string Uid => _session?.Uid ?? "";
 
+    /// <summary>A database that takes an anonymous account at <see cref="SignInAsync"/>.</summary>
     /// <param name="http">Shared client, or null to own one. Its timeout is set to infinite either
-    /// way — an event stream is a response that never completes, and the default 100 seconds would
-    /// cut it — so every request here carries its own <see cref="RequestTimeout"/> instead.</param>
+    /// way (an event stream is a response that never completes, and the default 100 seconds would
+    /// cut it), so every request here carries its own <see cref="RequestTimeout"/> instead.</param>
     public FirebaseDatabase(FirebaseConfig config, HttpClient? http = null, TimeProvider? time = null)
+        : this(config, null, http, time)
+    {
+    }
+
+    /// <summary>The database of the project <paramref name="session"/> is signed in to, as its account.
+    /// It never takes another one: <see cref="SignInAsync"/> has nothing left to do, and a session that
+    /// ended (<see cref="FirebaseSession.Ended"/>) is refused rather than replaced by an anonymous one.</summary>
+    /// <param name="http">Shared client, or null to own one: see the other constructor.</param>
+    public FirebaseDatabase(FirebaseSession session, HttpClient? http = null, TimeProvider? time = null)
+        : this(session.Config, session, http, time)
+    {
+    }
+
+    private FirebaseDatabase(FirebaseConfig config, FirebaseSession? session, HttpClient? http, TimeProvider? time)
     {
         _config = config;
+        _session = session;
         _ownsHttp = http is null;
-        _http = http ?? new HttpClient();
-        _http.Timeout = Timeout.InfiniteTimeSpan;
+        _http = FirebaseAuth.WithoutTimeout(http ?? new HttpClient());
         _time = time ?? TimeProvider.System;
     }
 
     // ---- identity ---------------------------------------------------------------------------
 
-    private string IdentityBase => _config.IsEmulator
-        ? $"{_config.EmulatorAuthUrl}/identitytoolkit.googleapis.com/v1"
-        : "https://identitytoolkit.googleapis.com/v1";
-
-    private string SecureTokenBase => _config.IsEmulator
-        ? $"{_config.EmulatorAuthUrl}/securetoken.googleapis.com/v1"
-        : "https://securetoken.googleapis.com/v1";
-
     public async Task<bool> SignInAsync(CancellationToken ct = default)
     {
-        if (Uid.Length > 0) return true;
+        if (_session is not null) return true;
 
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _shutdown.Token);
-        linked.CancelAfter(RequestTimeout);
-
         try
         {
-            using var req = new HttpRequestMessage(HttpMethod.Post,
-                $"{IdentityBase}/accounts:signUp?key={Uri.EscapeDataString(_config.ApiKey)}")
-            {
-                Content = new StringContent("{\"returnSecureToken\":true}", Encoding.UTF8, "application/json"),
-            };
-            using var res = await _http.SendAsync(req, linked.Token).ConfigureAwait(false);
-            if (!res.IsSuccessStatusCode) return false;
+            // Our own client goes along, so there is nothing here to dispose of.
+            var signedIn = await new FirebaseAuth(_config, _http, _time)
+                .SignInAnonymouslyAsync(linked.Token).ConfigureAwait(false);
+            if (signedIn.Ok) _session = signedIn.Value;
 
-            using var doc = CloudJson.TryParse(
-                await res.Content.ReadAsStringAsync(linked.Token).ConfigureAwait(false));
-            if (doc is null) return false;
-
-            var root = doc.RootElement;
-            var uid = CloudJson.StringOr(root, "localId");
-            var idToken = CloudJson.StringOr(root, "idToken");
-            if (uid.Length == 0 || idToken.Length == 0) return false;
-
-            Uid = uid;
-            _idToken = idToken;
-            _refreshToken = CloudJson.StringOr(root, "refreshToken");
-            _expiresAt = ExpiryFrom(CloudJson.StringOr(root, "expiresIn"));
-            return true;
-        }
-        catch (Exception e) when (e is HttpRequestException or OperationCanceledException or IOException)
-        {
             // No network, no backend, a key the project refuses: all of them mean "no cloud right
-            // now", which is a state this app has a menu for rather than an exception to propagate.
+            // now", which is a state an app has a menu for rather than an exception to propagate.
+            return signedIn.Ok;
+        }
+        catch (OperationCanceledException)
+        {
             return false;
         }
     }
 
-    private DateTimeOffset ExpiryFrom(string seconds) =>
-        _time.GetUtcNow() + TimeSpan.FromSeconds(int.TryParse(seconds, out var s) ? s : 3600);
-
-    /// <summary>A token good for the next few minutes, refreshing first if it is not.</summary>
-    private async Task<string> TokenAsync(CancellationToken ct)
-    {
-        if (_idToken.Length == 0) return "";
-        if (_time.GetUtcNow() + RefreshMargin < _expiresAt) return _idToken;
-        if (_refreshToken.Length == 0) return _idToken;
-
-        await _tokenGate.WaitAsync(ct).ConfigureAwait(false);
-        try
-        {
-            // Another caller may have refreshed it while we queued on the gate.
-            if (_time.GetUtcNow() + RefreshMargin < _expiresAt) return _idToken;
-
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _shutdown.Token);
-            linked.CancelAfter(RequestTimeout);
-
-            using var req = new HttpRequestMessage(HttpMethod.Post,
-                $"{SecureTokenBase}/token?key={Uri.EscapeDataString(_config.ApiKey)}")
-            {
-                Content = new StringContent(
-                    $"grant_type=refresh_token&refresh_token={Uri.EscapeDataString(_refreshToken)}",
-                    Encoding.UTF8, "application/x-www-form-urlencoded"),
-            };
-            using var res = await _http.SendAsync(req, linked.Token).ConfigureAwait(false);
-            if (!res.IsSuccessStatusCode) return _idToken; // let the request fail and be retried
-
-            using var doc = CloudJson.TryParse(
-                await res.Content.ReadAsStringAsync(linked.Token).ConfigureAwait(false));
-            if (doc is null) return _idToken;
-
-            var root = doc.RootElement;
-            var idToken = CloudJson.StringOr(root, "id_token");
-            if (idToken.Length == 0) return _idToken;
-
-            _idToken = idToken;
-            var refreshed = CloudJson.StringOr(root, "refresh_token");
-            if (refreshed.Length > 0) _refreshToken = refreshed;
-            _expiresAt = ExpiryFrom(CloudJson.StringOr(root, "expires_in"));
-            return _idToken;
-        }
-        catch (Exception e) when (e is HttpRequestException or OperationCanceledException or IOException)
-        {
-            return _idToken;
-        }
-        finally
-        {
-            _tokenGate.Release();
-        }
-    }
+    private Task<string> TokenAsync(CancellationToken ct) => _session?.TokenAsync(ct) ?? Task.FromResult("");
 
     // ---- paths ------------------------------------------------------------------------------
 
@@ -417,7 +346,6 @@ public sealed class FirebaseDatabase : ICloudDatabase
     {
         await _shutdown.CancelAsync().ConfigureAwait(false);
         _shutdown.Dispose();
-        _tokenGate.Dispose();
         if (_ownsHttp) _http.Dispose();
     }
 }

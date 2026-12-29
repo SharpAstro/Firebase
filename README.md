@@ -13,7 +13,9 @@ website (SharpAstro/tianwen#1815) and pilot's remote nodes (SharpAstro/pilot#774
 | Type | What it is |
 |---|---|
 | `ICloudDatabase` | Read, write, merge, remove and watch a path. Values are raw JSON. |
-| `FirebaseDatabase` | The real one: REST (`path.json`), a server-sent-event stream (`Accept: text/event-stream`) folded into whole values, anonymous sign-in with token refresh, silent reconnect with backoff. |
+| `FirebaseDatabase` | The real one: REST (`path.json`), a server-sent-event stream (`Accept: text/event-stream`) folded into whole values, silent reconnect with backoff. Signs in anonymously, or is opened with a `FirebaseSession`. |
+| `FirebaseAuth` | The ways in to a project: with a GitHub account, anonymously, or again with the login kept from last time. |
+| `FirebaseSession` | A signed-in account: its uid, its GitHub number, and a token that is renewed before it runs out. |
 | `FirebaseConfig` | Parses the Firebase web config JSON. Absent or partial config is `null`, never a throw. Takes `apiKeyNative` over `apiKey`, and an `emulator` block. |
 | `CloudJson` | Fallback-not-throw readers over `JsonDocument`, and the two folds the event stream uses. |
 | `InMemoryCloudDatabase` / `InMemoryCloudStore` | An in-memory database that stores a **leaf tree** like RTDB: an empty object does not exist, a path with no leaves reads null, a set replaces a subtree. Synchronous delivery, a `Refuse` hook standing in for the rules, server timestamps from a `TimeProvider`. |
@@ -33,6 +35,46 @@ if (!await db.SignInAsync()) return;              // false: no cloud right now, 
 await db.SetAsync($"rows/{db.Uid}", """{"hello":"world"}""");
 using var watch = db.Watch("rows", json => Console.WriteLine(json));   // current value first, then every change
 ```
+
+## Signing in with GitHub
+
+For an app whose users should be somebody, and the same somebody on every device. The person enters a short code
+at github.com, on whatever device they like (GitHub's device flow), so there is no redirect, no password in the app
+and no secret either: the client id is public.
+
+```csharp
+using var auth = new FirebaseAuth(config);
+
+// At every start: the login from last time.
+var signedIn = await auth.ResumeAsync(refreshTokenFromTheVault);
+
+// The first time, and when that answers SignInProblem.Ended:
+var login = await auth.StartGitHubLoginAsync("the OAuth app's client id");
+if (!login.Ok) return;                                    // login.Problem and login.Detail say why
+Show($"Enter {login.Value.UserCode} at {login.Value.Address}");
+signedIn = await login.Value.WaitAsync();                 // until they did, said no, or 15 minutes are over
+
+if (!signedIn.Ok) return;
+Store(signedIn.Value.RefreshToken);                       // and again on RefreshTokenChanged
+await using var db = new FirebaseDatabase(signedIn.Value);
+```
+
+What has to be set up once: a GitHub OAuth app with **Enable Device Flow** ticked, and the GitHub provider switched
+on in the Firebase project with that app's id and secret. The secret stays there.
+
+What to know about it:
+
+- **The refresh token is the login.** Whoever has it is that account, so it goes into the system's credential store.
+  Firebase ends it when the account is deleted or disabled there. Taking the app's access away **at GitHub does not
+  end it**, because Firebase asks GitHub at the sign-in and not again.
+- **Only `Ended` is a reason to throw a stored login away.** Without a network the answer is `Unreachable`, and a key
+  or a provider that is set up wrongly is `Refused`. The login is as good as before in both cases.
+- **`GitHubId` is the account's number**, which stays when the account is renamed. Compare that, never the name.
+- **An account is not a device.** A person can be talked into entering somebody else's code (RFC 8628, 5.4). Let the
+  account decide what can be found, and something the two devices agreed on in person what may be commanded.
+- **No scope is asked for**, and GitHub's token is used for the one step and forgotten.
+- **Not for a web page.** GitHub's two addresses for this send no CORS header, so a browser will not let a page call
+  them. A page signs in through Firebase's JavaScript SDK.
 
 ## The contract, in short
 
