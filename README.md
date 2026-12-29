@@ -45,16 +45,20 @@ and no secret either: the client id is public.
 ```csharp
 using var auth = new FirebaseAuth(config);
 
-// At every start: the login from last time.
-var signedIn = await auth.ResumeAsync(refreshTokenFromTheVault);
+// At every start: the login from last time, if there is one.
+var stored = ReadFromTheVault();
+var signedIn = stored is null ? default : await auth.ResumeAsync(stored);
 
-// The first time, and when that answers SignInProblem.Ended:
-var login = await auth.StartGitHubLoginAsync("the OAuth app's client id");
-if (!login.Ok) return;                                    // login.Problem and login.Detail say why
-Show($"Enter {login.Value.UserCode} at {login.Value.Address}");
-signedIn = await login.Value.WaitAsync();                 // until they did, said no, or 15 minutes are over
+// The first time, and when the stored one is over.
+if (stored is null || signedIn.Problem == SignInProblem.Ended)
+{
+    var login = await auth.StartGitHubLoginAsync("the OAuth app's client id");
+    if (!login.Ok) return;                                // login.Problem and login.Detail say why
+    Show($"Enter {login.Value.UserCode} at {login.Value.Address}");
+    signedIn = await login.Value.WaitAsync();             // until they did, said no, or 15 minutes are over
+}
 
-if (!signedIn.Ok) return;
+if (!signedIn.Ok) return;                                 // no network, for one: keep the login, try again later
 Store(signedIn.Value.RefreshToken);                       // and again on RefreshTokenChanged
 await using var db = new FirebaseDatabase(signedIn.Value);
 ```

@@ -282,5 +282,15 @@ public class FirebaseAuthTests
 
         servers.Http.Requests.Skip(1).ShouldHaveSingleItem().Uri.ToString()
             .ShouldBe("https://proj-default-rtdb.example.app/rows.json?auth=tok-1");
+
+        // Not after the login is over either, when an anonymous account would be there for the asking.
+        servers.Time.Advance(TimeSpan.FromHours(2));
+        servers.Firebase = Fails("USER_DISABLED");
+        await session.TokenAsync(Ct);
+        session.Ended.ShouldBeTrue();
+        servers.Firebase = Says(SignedIn.Replace("uid-1", "uid-2"));
+        await db.SignInAsync(Ct);
+        db.Uid.ShouldBe("uid-1");
+        servers.Http.Requests.ShouldNotContain(r => r.Uri.AbsolutePath.EndsWith("accounts:signUp"));
     }
 }
